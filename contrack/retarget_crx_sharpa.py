@@ -295,6 +295,9 @@ def main():
     ap.add_argument("--arm-search-max-step", type=float, default=.3, help="max joint change per frame (rad)")
     ap.add_argument("--arm-search-limit-margin", type=float, default=.001, help="required joint-limit clearance (rad)")
     ap.add_argument("--arm-search-subdivisions", type=int, default=3, help="local midpoint retry depth")
+    ap.add_argument("--refine-right-fingers", action="store_true",
+                    help="Simulation only: constrain right finger speeds and cross-digit convex hull gaps "
+                         "(needs mesh files, trimesh, python-fcl, osqp>=1)")
     args = ap.parse_args()
     if (not np.isfinite([args.arm_search_max_step,args.arm_search_limit_margin]).all() or
             args.arm_search_max_step<=0 or args.arm_search_limit_margin<0 or
@@ -309,6 +312,8 @@ def main():
             or args.intermediate_weight < 0 or args.regularization < 0):
         ap.error("All values must be finite; weights nonnegative, orientation scale positive")
     active = SIDES if args.hands == "both" else (args.hands,)
+    if args.refine_right_fingers and "right" not in active:
+        ap.error("--refine-right-fingers requires --hands right or both")
     if "left" in active and not args.left_urdf:
         ap.error("--hands left/both needs --left-urdf")
     source, out = Path(args.h5).resolve(), Path(args.out).resolve()
@@ -353,6 +358,13 @@ def main():
                                           limit_margin=args.arm_search_limit_margin,
                                           subdivisions=args.arm_search_subdivisions,
                                           fps=float(source_fps.max())/args.time_scale))
+    if args.refine_right_fingers:
+        from crx_finger_refine import METHOD, refine, tip_errors
+        right = results["right"]
+        hand = refine(models["right"], right["qpos"][:, ARM_DOF:], float(source_fps.max())/args.time_scale)
+        right["qpos"][:, ARM_DOF:] = hand
+        right["finger_err"] = tip_errors(models["right"], hand, transform_points(scene, arrays["right"]["tips"]),
+                                         right["actual_pos"], right["actual_rot"])
     count = len(next(iter(results.values()))["qpos"])
     qpos = np.zeros((count, 2, SIDE_DOF), dtype=np.float32)
     fps = source_fps / args.time_scale
@@ -396,6 +408,10 @@ def main():
             f.attrs["retarget_method"] = ("crx_sharpa_right_palm_intermediate" if args.hands == "right"
                                           else "crx_sharpa_palm_intermediate")
             f.attrs["retargeted_hands"] = args.hands
+            if args.refine_right_fingers:
+                f.attrs["right_finger_refinement"] = METHOD
+            elif "right_finger_refinement" in f.attrs:
+                del f.attrs["right_finger_refinement"]
             f.attrs["arm_solver"] = "trajectory_search" if args.arm_search else "framewise"
             if args.arm_search:
                 f.attrs["arm_search_max_step_rad"] = args.arm_search_max_step
